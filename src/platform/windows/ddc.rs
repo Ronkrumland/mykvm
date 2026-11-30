@@ -56,12 +56,9 @@ fn enumerate_physical_monitors() -> Result<PhysicalMonitorList> {
 }
 
 fn monitor_description(pm: &PHYSICAL_MONITOR, fallback_idx: usize) -> String {
-    let end = pm
-        .szPhysicalMonitorDescription
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(pm.szPhysicalMonitorDescription.len());
-    let s = String::from_utf16_lossy(&pm.szPhysicalMonitorDescription[..end]);
+    let desc = pm.szPhysicalMonitorDescription;
+    let end = desc.iter().position(|&c| c == 0).unwrap_or(desc.len());
+    let s = String::from_utf16_lossy(&desc[..end]);
     let trimmed = s.trim();
     if trimmed.is_empty() {
         format!("Display {}", fallback_idx + 1)
@@ -82,7 +79,7 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>> {
                 pm.hPhysicalMonitor,
                 VCP_INPUT_SOURCE,
                 None,
-                Some(&mut current),
+                &mut current,
                 None,
             );
             if ok != 0 {
