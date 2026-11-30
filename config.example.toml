@@ -1,0 +1,48 @@
+# mykvm configuration example
+# Default config locations:
+#   macOS:   ~/Library/Application Support/mykvm/config.toml (or ~/.config/mykvm/config.toml)
+#   Windows: %APPDATA%\mykvm\config.toml
+#
+# Run `mykvm list-usb` to find your device's vendor_id and product_id.
+# Run `mykvm list-displays` and `mykvm switch --input 0x1b` to test your monitor's input code.
+
+[trigger]
+# USB Vendor ID in hex (e.g., "046d" for Logitech)
+vendor_id = "046d"
+
+# Optional: USB Product ID in hex (leave commented out to match any product from this vendor)
+# product_id = "0a8f"
+
+# Optional: case-insensitive substring match against the USB product name
+# product_name = "Speaker"
+
+# Optional: exact serial number match
+# serial = ""
+
+# Ignore duplicate USB attach events within this window (milliseconds)
+debounce_ms = 1000
+
+[display]
+# Optional: select a specific display by 0-based index (from `mykvm list-displays`)
+# index = 0
+
+# Optional: case-insensitive substring match against the display name
+# name = "Dell"
+
+# DDC/CI VCP 0x60 input source value for THIS machine.
+# Common standard values (some monitors use vendor-specific codes):
+#   0x0f (15) = DisplayPort 1
+#   0x10 (16) = DisplayPort 2
+#   0x11 (17) = HDMI 1
+#   0x12 (18) = HDMI 2
+#   0x1b (27) = USB-C (common on Dell/LG/etc.)
+input_source = 0x1b
+
+# Optional delay after USB attach before sending DDC/CI command (milliseconds)
+delay_ms = 250
+
+# Number of times to retry sending the DDC/CI command on error
+retries = 3
+
+# Delay between retries (milliseconds)
+retry_delay_ms = 300
