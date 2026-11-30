@@ -129,7 +129,7 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -139,43 +139,126 @@ fn xml_escape(s: &str) -> String {
 }
 
 #[cfg(windows)]
+fn windows_launcher_path() -> Result<std::path::PathBuf> {
+    let proj = directories::ProjectDirs::from("", "", "mykvm")
+        .context("Could not determine mykvm data directory")?;
+    Ok(proj.data_local_dir().join("run-mykvm.vbs"))
+}
+
+#[cfg(windows)]
+fn windows_current_user() -> Result<String> {
+    let user = std::env::var("USERNAME").context("USERNAME environment variable not set")?;
+    match std::env::var("USERDOMAIN") {
+        Ok(domain) if !domain.is_empty() => Ok(format!("{domain}\\{user}")),
+        _ => Ok(user),
+    }
+}
+
+#[cfg(windows)]
 pub fn install(config_path: Option<&Path>) -> Result<()> {
+    use std::fs;
     use std::process::Command;
 
     let exe = std::env::current_exe().context("Could not determine mykvm executable path")?;
-    let mut tr = format!("\"{}\" watch", exe.display());
+    let mut cmd = format!("\"{}\" watch", exe.display());
     if let Some(cfg) = config_path {
-        tr.push_str(&format!(" --config \"{}\"", cfg.display()));
+        cmd.push_str(&format!(" --config \"{}\"", cfg.display()));
     }
 
+    // Write a tiny VBScript wrapper so Task Scheduler launches mykvm with no console window (SW_HIDE = 0).
+    let vbs_path = windows_launcher_path()?;
+    if let Some(parent) = vbs_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let vbs = format!(
+        "Set shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"{}\", 0, True\r\n",
+        cmd.replace('"', "\"\"")
+    );
+    fs::write(&vbs_path, vbs)
+        .with_context(|| format!("Failed to write launcher script at {}", vbs_path.display()))?;
+
+    let user_id = windows_current_user()?;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>mykvm background USB watcher for DDC/CI monitor input switching</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user_id}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user_id}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>wscript.exe</Command>
+      <Arguments>"{vbs}"</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        user_id = xml_escape(&user_id),
+        vbs = xml_escape(&vbs_path.to_string_lossy()),
+    );
+
+    let xml_path = vbs_path.with_file_name("mykvm-task.xml");
+    // schtasks /Create /XML expects UTF-16 LE with BOM
+    let mut xml_bytes = Vec::with_capacity(2 + xml.len() * 2);
+    xml_bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in xml.encode_utf16() {
+        xml_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(&xml_path, xml_bytes)
+        .with_context(|| format!("Failed to write task XML at {}", xml_path.display()))?;
+
     let status = Command::new("schtasks")
-        .args([
-            "/Create",
-            "/TN",
-            "mykvm",
-            "/SC",
-            "ONLOGON",
-            "/RL",
-            "LIMITED",
-            "/F",
-            "/TR",
-            &tr,
-        ])
+        .args(["/Create", "/TN", "mykvm", "/XML"])
+        .arg(&xml_path)
+        .arg("/F")
         .status()
         .context("Failed to execute schtasks")?;
+
+    let _ = fs::remove_file(&xml_path);
 
     if !status.success() {
         anyhow::bail!("schtasks /Create exited with status {status}");
     }
 
-    println!("Installed Windows Scheduled Task 'mykvm' (runs at logon).");
+    println!("Installed Windows Scheduled Task 'mykvm' (runs hidden at logon, no timeout).");
+    println!("Launcher: {}", vbs_path.display());
     println!("Start it now with: schtasks /Run /TN mykvm");
     Ok(())
 }
 
 #[cfg(windows)]
 pub fn uninstall() -> Result<()> {
+    use std::fs;
     use std::process::Command;
+
+    let _ = Command::new("schtasks").args(["/End", "/TN", "mykvm"]).status();
 
     let status = Command::new("schtasks")
         .args(["/Delete", "/TN", "mykvm", "/F"])
@@ -185,6 +268,13 @@ pub fn uninstall() -> Result<()> {
     if !status.success() {
         anyhow::bail!("schtasks /Delete exited with status {status}");
     }
+
+    if let Ok(vbs_path) = windows_launcher_path() {
+        if vbs_path.exists() {
+            let _ = fs::remove_file(&vbs_path);
+        }
+    }
+
     println!("Removed Windows Scheduled Task 'mykvm'.");
     Ok(())
 }
